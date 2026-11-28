@@ -1,0 +1,10 @@
+**
+!Cargo.toml
+!Cargo.lock
+!src/
+!src/**
+!static/
+!static/**
+!test-data/
+!test-data/**
+static/slideshow/

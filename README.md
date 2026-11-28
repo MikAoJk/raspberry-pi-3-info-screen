@@ -62,6 +62,38 @@ DEV_MODE=true ./target/release/infoscreeen
 
 Available at http://localhost:8080. In this mode, `/api/dashboard` reads `test-data/dashboard-response.json` and rebases its hourly weather dates to the current UTC date. Google credentials are not needed for the fixture dashboard; slideshow files and OAuth routes still use the normal configuration.
 
+#### Running in Docker
+
+With Docker installed, build and start a browser preview:
+
+```bash
+docker build -t info-screen .
+docker run --rm --init --name info-screen --publish 127.0.0.1:8080:8080 info-screen
+```
+
+Open http://localhost:8080. The image defaults to `DEV_MODE=true`, so weather and calendar use the existing fixture without Google credentials. Use a 1024x600 browser viewport to match the Pi display. Stop it with `docker stop info-screen` from another terminal.
+
+The container runs the same release binary on Debian Linux, as a non-root user. It supports native builds on both x86-64 computers and a Raspberry Pi running a 64-bit OS; it does not emulate Pi hardware or start a kiosk browser.
+
+For live data, export your Google and weather settings from [Environment variables](#environment-variables), then run:
+
+```bash
+docker run --rm --init --name info-screen \
+  --publish 127.0.0.1:8080:8080 \
+  --env DEV_MODE=false \
+  --env GOOGLE_CLIENT_ID \
+  --env GOOGLE_CLIENT_SECRET \
+  --env CALENDAR_ID \
+  --env WEATHER_LATITUDE \
+  --env WEATHER_LONGITUDE \
+  --mount type=volume,src=info-screen-data,dst=/app/data \
+  info-screen
+```
+
+The named volume preserves Google OAuth tokens when the container is recreated. Forward other settings with `--env VARIABLE_NAME`; paths inside the container are relative to `/app`.
+
+To enable the slideshow, add `--mount type=bind,src=/absolute/path/to/photos,dst=/app/static/slideshow,readonly` to either run command. The photo directory and files must be readable by container UID 10001. Local environment files, OAuth tokens, and `static/slideshow` photos are excluded from the build context.
+
 #### Tests
 Run the same test command as `.github/workflows/build.yml`:
 
