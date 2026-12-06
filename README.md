@@ -24,6 +24,8 @@ For Google Calendar:
 5. Add `http://localhost:8080/oauth/callback` as an **authorized redirect URI**, not just `http://localhost:8080` as a JavaScript origin. If you override `GOOGLE_REDIRECT_URI`, register that exact URL instead; it must reach the application from the browser used for authorization.
 6. Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in the [server environment](#environment-variables) , and set `CALENDAR_ID` to your calendar's ID (Google Calendar settings > Integrate calendar). The account you authorize must have read access to that calendar.
 
+Authorization requests include a cryptographically random `state`, bound to the initiating browser by an HttpOnly, SameSite=Lax cookie (also Secure for HTTPS redirect URIs). Start authorization from the same origin as `GOOGLE_REDIRECT_URI` so the callback receives this cookie. States expire after 10 minutes, are single-use, and are invalidated by a server restart; rejected attempts must be restarted from the dashboard. Both `/oauth/callback` and `/api/oauth/google/token` validate state before exchanging a code. API clients must first request `/api/oauth/google/config`, retain its cookie, include the returned `state` in Google's authorization URL, and send that same `state` and cookie when posting the code to `/api/oauth/google/token`.
+
 
 #### Environment variables
 Configuration is read at startup by `AppConfig::from_env` in `src/main.rs`. Export variables before `cargo run`, or use the systemd `Environment` entries below; restart the process after changes.

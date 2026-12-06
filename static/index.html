@@ -772,7 +772,7 @@
     }
 
     async function startGoogleAuth() {
-        const response = await fetch("/api/oauth/google/config");
+        const response = await fetch("/api/oauth/google/config", { cache: "no-store" });
         if (!response.ok) {
             const message = await response.text();
             const details = message || "Google OAuth is not configured on the server.";
@@ -796,6 +796,7 @@
             redirect_uri: config.redirect_uri,
             response_type: "code",
             scope: config.scope,
+            state: config.state,
             access_type: "offline",
             prompt: "consent",
             include_granted_scopes: "true"
