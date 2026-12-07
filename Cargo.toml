@@ -14,3 +14,4 @@ reqwest = { version = "0.13.5", features = ["form", "json", "query"] }
 chrono = { version = "0.4.45", features = ["serde"] }
 chrono-tz = "0.10.4"
 serde_json = "1.0.154"
+getrandom = "0.4.3"
