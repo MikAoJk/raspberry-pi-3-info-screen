@@ -49,6 +49,18 @@ Build the application
 cargo build --release --locked
 ```
 
+> [!NOTE]
+> Install the dependency audit tool once:
+>```bash
+>cargo install cargo-audit --locked
+>```
+
+
+Run audit check
+```bash script
+cargo audit
+```
+
 #### Running the application locally in dev mode
 
 with cargo:
