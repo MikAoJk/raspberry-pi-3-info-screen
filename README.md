@@ -4,6 +4,9 @@ Dashboard refresh interval is 2 minute
 
 ![img.png](img.png)
 
+### Terms and privacy
+See the [Terms of Service](TERMS_OF_SERVICE.md) and [Privacy Policy](PRIVACY_POLICY.md).
+
 ### Prerequisites
 ### Rust and Cargo
 Install Rust/Cargo with [rustup](https://rust-lang.org/tools/install/) if needed. The minimum Rust version id declared in [Cargo.toml](Cargo.toml#L5)
