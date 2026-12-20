@@ -790,19 +790,12 @@
             return;
         }
 
-        const config = await response.json();
-        const params = new URLSearchParams({
-            client_id: config.client_id,
-            redirect_uri: config.redirect_uri,
-            response_type: "code",
-            scope: config.scope,
-            state: config.state,
-            access_type: "offline",
-            prompt: "consent",
-            include_granted_scopes: "true"
-        });
+        const { authorization_url: authorizationUrl } = await response.json();
+        if (typeof authorizationUrl !== "string" || !authorizationUrl) {
+            throw new Error("Google OAuth configuration response is missing the authorization URL.");
+        }
 
-        window.location.href = `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
+        window.location.href = authorizationUrl;
     }
 
     let googleAuthAttempted = false;

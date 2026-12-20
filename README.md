@@ -24,6 +24,7 @@ For Google Calendar:
 5. Add `http://localhost:8080/oauth/callback` as an **authorized redirect URI**, not just `http://localhost:8080` as a JavaScript origin. If you override `GOOGLE_REDIRECT_URI`, register that exact URL instead; it must reach the application from the browser used for authorization.
 6. Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in the [server environment](#environment-variables) , and set `CALENDAR_ID` to your calendar's ID (Google Calendar settings > Integrate calendar). The account you authorize must have read access to that calendar.
 
+Start authorization from the dashboard. It fetches a fresh Google sign-in URL with `response_type=code` and browser-bound state. If Google reports `Required parameter is missing: response_type`, return to the dashboard and select **Autoriser Google-kalender** rather than reusing a saved Google sign-in link.
 
 #### Environment variables
 Configuration is read at startup by `AppConfig::from_env` in `src/main.rs`. Export variables before `cargo run`, or use the systemd `Environment` entries below; restart the process after changes.
