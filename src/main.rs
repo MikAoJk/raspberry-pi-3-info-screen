@@ -1881,6 +1881,36 @@ mod tests {
     }
 
     #[test]
+    fn rebases_offset_forecasts_across_utc_midnight() {
+        let mut weather = dashboard_fixture().weather.unwrap();
+        weather.hourly.truncate(2);
+        weather.hourly[0].time = "2026-09-23T01:00:00+02:00".to_string();
+        weather.hourly[1].time = "2026-09-23T02:00:00+02:00".to_string();
+        let target_date = NaiveDate::from_ymd_opt(2024, 2, 29).unwrap();
+
+        rebase_hourly_forecast_dates(&mut weather, target_date).unwrap();
+
+        let times = weather.hourly.iter().map(|hour| hour.time.as_str()).collect::<Vec<_>>();
+        assert_eq!(times, ["2024-02-29T23:00:00Z", "2024-03-01T00:00:00Z"]);
+    }
+
+    #[test]
+    fn rejects_malformed_hourly_forecast_times() {
+        let target_date = NaiveDate::from_ymd_opt(2026, 10, 15).unwrap();
+        for (index, expected_context) in [
+            (0, "Invalid hourly forecast time 'not-a-timestamp'"),
+            (1, "Invalid hourly forecast time at index 1 ('not-a-timestamp')"),
+        ] {
+            let mut weather = dashboard_fixture().weather.unwrap();
+            weather.hourly[index].time = "not-a-timestamp".to_string();
+
+            let error = rebase_hourly_forecast_dates(&mut weather, target_date).unwrap_err();
+
+            assert!(error.starts_with(expected_context), "{error}");
+        }
+    }
+
+    #[test]
     fn accepts_only_browser_safe_slideshow_image_types() {
         assert_eq!(slideshow_content_type("photo.JPG"), Some("image/jpeg"));
         assert_eq!(slideshow_content_type("photo.webp"), Some("image/webp"));
@@ -1895,6 +1925,26 @@ mod tests {
         assert!(slideshow_path_is_within(directory, FilePath::new("/srv/slideshow/photo.jpg")));
         assert!(!slideshow_path_is_within(directory, FilePath::new("/srv/slideshow-backup/photo.jpg")));
         assert!(!slideshow_path_is_within(directory, FilePath::new("/etc/passwd")));
+    }
+
+    #[tokio::test]
+    async fn slideshow_distinguishes_missing_directory_from_file() {
+        let directory = env::temp_dir().join(format!(
+            "infoscreen-slideshow-path-test-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos(),
+        ));
+        fs::create_dir(&directory).unwrap();
+        let file = directory.join("not-a-directory");
+        fs::write(&file, b"file").unwrap();
+
+        let missing = slideshow_files(&directory.join("missing")).await;
+        let misconfigured = slideshow_files(&file).await;
+
+        fs::remove_file(&file).unwrap();
+        fs::remove_dir(&directory).unwrap();
+        assert!(missing.unwrap().is_empty());
+        assert_eq!(misconfigured.unwrap_err().0, StatusCode::INTERNAL_SERVER_ERROR);
     }
 
     #[cfg(unix)]
@@ -1956,6 +2006,48 @@ mod tests {
                 vec![],
             ]
         );
+    }
+
+    #[test]
+    fn clips_calendar_events_to_the_display_week() {
+        let display_start = NaiveDate::from_ymd_opt(2026, 12, 28).unwrap();
+        let days = build_calendar_days(
+            vec![
+                event("Before window", all_day("2026-12-27"), all_day("2026-12-28")),
+                event("Spans window end", all_day("2027-01-03"), all_day("2027-01-06")),
+                event("After window", all_day("2027-01-04"), all_day("2027-01-05")),
+            ],
+            display_start,
+        );
+
+        assert_eq!(days.len(), 7);
+        assert_eq!(days[0].date, "2026-12-28");
+        assert!(days[..6].iter().all(|day| day.events.is_empty()));
+        assert_eq!(days[6].date, "2027-01-03");
+        assert_eq!(days[6].events.len(), 1);
+        assert_eq!(days[6].events[0].title, "Spans window end");
+    }
+
+    #[test]
+    fn skips_calendar_events_without_valid_starts() {
+        let response: GoogleCalendarApiResponse = serde_json::from_str(
+            r#"{"items":[
+                {"summary":"Missing start"},
+                {"summary":"Invalid start","start":{"dateTime":"not-a-timestamp"}},
+                {"start":{"date":"2026-09-23"}}
+            ]}"#,
+        )
+        .unwrap();
+        let display_start = NaiveDate::from_ymd_opt(2026, 9, 23).unwrap();
+
+        let days = build_calendar_days(response.items, display_start);
+
+        assert_eq!(days[0].events.len(), 1);
+        let event = &days[0].events[0];
+        assert_eq!(event.title, "Untitled event");
+        assert_eq!(event.start, "2026-09-23");
+        assert_eq!(event.end, None);
+        assert!(days[1..].iter().all(|day| day.events.is_empty()));
     }
 
     #[test]
