@@ -438,6 +438,7 @@ struct GoogleOAuthConfigResponse {
     redirect_uri: String,
     scope: String,
     state: String,
+    authorization_url: String,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -620,6 +621,7 @@ async fn get_google_oauth_config(
 
     let client_id = state.config.google_client_id.clone();
     let redirect_uri = state.config.google_redirect_uri.clone();
+    let scope = "https://www.googleapis.com/auth/calendar.readonly";
     info!("Providing Google OAuth configuration. redirect_uri={redirect_uri}");
 
     let oauth_state = state.create_google_oauth_state().await?;
@@ -638,11 +640,26 @@ async fn get_google_oauth_config(
     })?);
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
 
+    let authorization_url = reqwest::Url::parse_with_params(
+        "https://accounts.google.com/o/oauth2/v2/auth",
+        [
+            ("client_id", client_id.as_str()),
+            ("redirect_uri", redirect_uri.as_str()),
+            ("response_type", "code"),
+            ("scope", scope),
+            ("state", oauth_state.as_str()),
+            ("access_type", "offline"),
+            ("prompt", "consent"),
+            ("include_granted_scopes", "true"),
+        ],
+    ).expect("Google OAuth authorization endpoint must be a valid URL");
+
     Ok((headers, Json(GoogleOAuthConfigResponse {
         client_id,
         redirect_uri,
-        scope: "https://www.googleapis.com/auth/calendar.readonly".to_string(),
+        scope: scope.to_string(),
         state: oauth_state,
+        authorization_url: authorization_url.to_string(),
     })))
 }
 
@@ -1432,6 +1449,35 @@ mod tests {
             HeaderValue::from_str(&format!("other=value; {GOOGLE_OAUTH_STATE_COOKIE}={state}")).unwrap(),
         );
         headers
+    }
+
+    #[tokio::test]
+    async fn google_oauth_config_returns_complete_authorization_url() {
+        let (mut state, server) = google_oauth_test_state().await;
+        let redirect_uri = "http://localhost:8080/oauth/callback?source=kiosk&name=screen%20one";
+        Arc::make_mut(&mut state.config).google_redirect_uri = redirect_uri.to_string();
+
+        let (_, Json(config)) = get_google_oauth_config(State(state)).await.unwrap();
+        let url = reqwest::Url::parse(&config.authorization_url).unwrap();
+        assert_eq!(url.origin().ascii_serialization(), "https://accounts.google.com");
+        assert_eq!(url.path(), "/o/oauth2/v2/auth");
+
+        let expected = [
+            ("client_id", "test-client"),
+            ("redirect_uri", redirect_uri),
+            ("response_type", "code"),
+            ("scope", "https://www.googleapis.com/auth/calendar.readonly"),
+            ("state", config.state.as_str()),
+            ("access_type", "offline"),
+            ("prompt", "consent"),
+            ("include_granted_scopes", "true"),
+        ];
+        assert_eq!(url.query_pairs().count(), expected.len());
+        let params: HashMap<_, _> = url.query_pairs().collect();
+        for (name, value) in expected {
+            assert_eq!(params.get(name).map(|value| value.as_ref()), Some(value), "{name}");
+        }
+        server.abort();
     }
 
     #[tokio::test]
