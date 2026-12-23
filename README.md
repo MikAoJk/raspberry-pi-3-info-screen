@@ -16,10 +16,10 @@ cargo --version
 ```
 
 #### Google Calendar setup
-1. For a single authorizing account, sign in with the Google Account that can read your calendar and use [Google's Personal mode onboarding](https://support.google.com/cloud/answer/15544987?hl=en) to create a **Personal** project and a **Web application** OAuth client. Only the account that creates the app can authorize it. If multiple accounts need to authorize, use an **External** project instead.
+1. For a single authorizing account, sign in with the Google Account that can read your calendar and use [Google's Personal mode onboarding](https://support.google.com/cloud/answer/15544987?hl=en) to create a **Personal** project and a **Web application** OAuth client. Only the account that creates the app can authorize it. 
 2. Enable the Google Calendar API in that project.
-3. When configuring the OAuth consent screen, add the app's Calendar read-only scope (`https://www.googleapis.com/auth/calendar.readonly`) under **Google Auth Platform > Data Access**. For an **External** app in **Testing**, add the authorizing Google Account under **Audience > Test users**. Google expires Calendar refresh tokens seven days after consent in Testing; this limit does not apply to Personal mode.
-4. Create an OAuth client of type **Web application**, or use the Web application client created during Personal mode onboarding. No API key is used by this application.
+3. When configuring the OAuth consent screen, add the app's Calendar read-only scope (`https://www.googleapis.com/auth/calendar.readonly`) under **Google Auth Platform > Data Access**.
+4. Create an OAuth client of type **Web application**, or use the Web application client created during Personal mode onboarding. 
 5. Register the exact `GOOGLE_REDIRECT_URI` as an **authorized redirect URI**, not as a JavaScript origin. If the browser runs on the Pi, use `http://localhost:8080` for the dashboard and register `http://localhost:8080/oauth/callback`. For remote access, serve the dashboard through an HTTPS reverse proxy using a hostname, not a bare LAN IP, and set `GOOGLE_REDIRECT_URI` to the full HTTPS `/oauth/callback` URL on that same origin.
 6. Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in the [server environment](#environment-variables), and set `CALENDAR_ID` to your calendar's ID (Google Calendar settings > Integrate calendar). The account you authorize must have read access to that calendar.
 7. Start or restart the app with `DEV_MODE` off. Open the dashboard using the same scheme, hostname, and port as the registered redirect URI, and approve Calendar access when redirected to Google.
