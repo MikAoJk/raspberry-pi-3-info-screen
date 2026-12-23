@@ -2,6 +2,8 @@
 This is a personal setup that I use at home, with my Raspberry Pi 3(OS: Raspberry Pi OS (64-bit)) and my display with 1024x600, to get some info we need on a day-to-day basis.
 Dashboard refresh interval is 2 minute
 
+On short displays such as 1024x600, the calendar keeps event text at a readable size and shows the first events that fit each day, with `+N til` for any hidden events.
+
 ![img.png](img.png)
 
 ### Prerequisites

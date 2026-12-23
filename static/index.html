@@ -209,6 +209,10 @@
             box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.04);
         }
 
+        .event[hidden] {
+            display: none;
+        }
+
         .event strong {
             font-size: 1.2rem;
             line-height: 1.3;
@@ -391,7 +395,6 @@
 
             .day-events {
                 gap: 6px;
-                transform-origin: top left;
             }
 
             .event {
@@ -402,11 +405,25 @@
             }
 
             .event strong {
+                display: -webkit-box;
+                -webkit-box-orient: vertical;
+                -webkit-line-clamp: 2;
+                overflow: hidden;
                 font-size: 0.95rem;
                 line-height: 1.2;
             }
 
-            .event-time,
+            .event-time {
+                font-size: 0.875rem;
+                overflow-wrap: anywhere;
+            }
+
+            .more-events {
+                color: #aab2c0;
+                font-size: 0.875rem;
+                white-space: nowrap;
+            }
+
             .no-events {
                 font-size: 0.75rem;
             }
@@ -665,6 +682,7 @@
 
                     const title = document.createElement("strong");
                     title.textContent = event.title || "Untitled event";
+                    item.title = title.textContent;
                     const eventTime = document.createElement("div");
                     eventTime.className = "event-time";
                     eventTime.textContent = time;
@@ -672,6 +690,11 @@
 
                     dayEvents.appendChild(item);
                 }
+
+                const more = document.createElement("div");
+                more.className = "more-events";
+                more.hidden = true;
+                dayEvents.appendChild(more);
             }
 
             const viewport = document.createElement("div");
@@ -689,29 +712,35 @@
         const compact = window.matchMedia("(min-width: 801px) and (max-height: 700px)").matches;
 
         for (const events of document.querySelectorAll(".day-events")) {
-            events.style.width = "";
-            events.style.transform = "";
-
-            const viewport = events.parentElement;
-            if (!compact || viewport.clientHeight === 0 || events.scrollHeight <= viewport.clientHeight) {
+            const more = events.querySelector(".more-events");
+            if (!more) {
                 continue;
             }
 
-            // Widen before scaling so titles can reflow without wasting horizontal space.
-            let lower = viewport.clientHeight / (events.scrollHeight + 1);
-            let upper = 1;
-            for (let iteration = 0; iteration < 14; iteration++) {
-                const scale = (lower + upper) / 2;
-                events.style.width = `${viewport.clientWidth / scale}px`;
-                if (events.scrollHeight * scale <= viewport.clientHeight) {
-                    lower = scale;
-                } else {
-                    upper = scale;
-                }
+            const items = Array.from(events.querySelectorAll(".event"));
+            for (const item of items) {
+                item.hidden = false;
+            }
+            more.hidden = true;
+
+            const viewport = events.parentElement;
+            if (!compact || viewport.clientHeight === 0) {
+                continue;
             }
 
-            events.style.width = `${viewport.clientWidth / lower}px`;
-            events.style.transform = `scale(${lower})`;
+            const bottom = viewport.getBoundingClientRect().bottom;
+            if (events.getBoundingClientRect().bottom <= bottom) {
+                continue;
+            }
+
+            more.hidden = false;
+            more.textContent = `+${items.length} til`;
+            const indicatorSpace = more.getBoundingClientRect().height + parseFloat(getComputedStyle(events).rowGap);
+            const firstHidden = items.findIndex((item) => item.getBoundingClientRect().bottom > bottom - indicatorSpace);
+            for (const item of items.slice(firstHidden)) {
+                item.hidden = true;
+            }
+            more.textContent = `+${items.length - firstHidden} til`;
         }
     }
 
