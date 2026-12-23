@@ -24,18 +24,6 @@ cargo --version
 6. Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in the [server environment](#environment-variables), and set `CALENDAR_ID` to your calendar's ID (Google Calendar settings > Integrate calendar). The account you authorize must have read access to that calendar.
 7. Start or restart the app with `DEV_MODE` off. Open the dashboard using the same scheme, hostname, and port as the registered redirect URI, and approve Calendar access when redirected to Google.
 
-Authorization uses the authorization-code flow with S256 PKCE. The server exchanges the code and stores and refreshes the tokens without sending them to the browser. If Google requires OAuth verification, verify ownership in Google Search Console for any domains listed under **Google Auth Platform > Branding > Authorized domains**.
-
-If you deploy remotely, keep the dashboard private or require authentication at the reverse proxy and block direct access to the app. Google OAuth grants the server Calendar access; it does not restrict who can view the dashboard.
-
-##### Migrating from External to Personal
-
-Google does not let you switch an existing External project to Personal. Set up a separate Personal project and OAuth client as above, and register the same `GOOGLE_REDIRECT_URI` on the new client. Keep `CALENDAR_ID` unchanged if the Google Account that creates the Personal app can read that calendar. No rebuild is needed.
-
-1. On the Pi, replace `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` with the new client's values. Set `GOOGLE_TOKEN_FILE` to a new, unused path in the service user's private state directory, such as a file named `google-oauth-token-personal.json`. The old refresh token cannot be used with the new client.
-2. Restart the app. If you edited the example systemd unit, run `sudo systemctl daemon-reload` before `sudo systemctl restart rust_app.service`. Open the dashboard and authorize with the account that created the Personal app. Confirm that Calendar events appear.
-3. Keep the old client configuration and token file until the cutover works so you can restore them if needed. Once the old client is no longer used, revoke the old app's access in [Google Account connections](https://myaccount.google.com/connections) and remove the old token file.
-
 #### Environment variables
 Configuration is read at startup by `AppConfig::from_env` in `src/main.rs`. Export variables before `cargo run`, or use the systemd `Environment` entries below; restart the process after changes.
 
