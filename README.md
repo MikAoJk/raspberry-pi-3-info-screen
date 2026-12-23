@@ -16,8 +16,8 @@ cargo --version
 ```
 
 #### Google Calendar setup
-1. Create a Google Cloud project. If only your Google Account needs to authorize Calendar access, start with [Google's Personal mode onboarding](https://support.google.com/cloud/answer/15544987?hl=en). Only the account that creates the Personal mode app can authorize it, and existing External or Internal projects cannot switch to Personal mode.
-2. Enable the Google Calendar API.
+1. For a single authorizing account, sign in with the Google Account that can read your calendar and use [Google's Personal mode onboarding](https://support.google.com/cloud/answer/15544987?hl=en) to create a **Personal** project and a **Web application** OAuth client. Only the account that creates the app can authorize it. If multiple accounts need to authorize, use an **External** project instead.
+2. Enable the Google Calendar API in that project.
 3. When configuring the OAuth consent screen, add the app's Calendar read-only scope (`https://www.googleapis.com/auth/calendar.readonly`) under **Google Auth Platform > Data Access**. For an **External** app in **Testing**, add the authorizing Google Account under **Audience > Test users**. Google expires Calendar refresh tokens seven days after consent in Testing; this limit does not apply to Personal mode.
 4. Create an OAuth client of type **Web application**, or use the Web application client created during Personal mode onboarding. No API key is used by this application.
 5. Register the exact `GOOGLE_REDIRECT_URI` as an **authorized redirect URI**, not as a JavaScript origin. If the browser runs on the Pi, use `http://localhost:8080` for the dashboard and register `http://localhost:8080/oauth/callback`. For remote access, serve the dashboard through an HTTPS reverse proxy using a hostname, not a bare LAN IP, and set `GOOGLE_REDIRECT_URI` to the full HTTPS `/oauth/callback` URL on that same origin.
@@ -27,6 +27,14 @@ cargo --version
 Authorization uses the authorization-code flow with S256 PKCE. The server exchanges the code and stores and refreshes the tokens without sending them to the browser. If Google requires OAuth verification, verify ownership in Google Search Console for any domains listed under **Google Auth Platform > Branding > Authorized domains**.
 
 If you deploy remotely, keep the dashboard private or require authentication at the reverse proxy and block direct access to the app. Google OAuth grants the server Calendar access; it does not restrict who can view the dashboard.
+
+##### Migrating from External to Personal
+
+Google does not let you switch an existing External project to Personal. Set up a separate Personal project and OAuth client as above, and register the same `GOOGLE_REDIRECT_URI` on the new client. Keep `CALENDAR_ID` unchanged if the Google Account that creates the Personal app can read that calendar. No rebuild is needed.
+
+1. On the Pi, replace `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` with the new client's values. Set `GOOGLE_TOKEN_FILE` to a new, unused path in the service user's private state directory, such as a file named `google-oauth-token-personal.json`. The old refresh token cannot be used with the new client.
+2. Restart the app. If you edited the example systemd unit, run `sudo systemctl daemon-reload` before `sudo systemctl restart rust_app.service`. Open the dashboard and authorize with the account that created the Personal app. Confirm that Calendar events appear.
+3. Keep the old client configuration and token file until the cutover works so you can restore them if needed. Once the old client is no longer used, revoke the old app's access in [Google Account connections](https://myaccount.google.com/connections) and remove the old token file.
 
 #### Environment variables
 Configuration is read at startup by `AppConfig::from_env` in `src/main.rs`. Export variables before `cargo run`, or use the systemd `Environment` entries below; restart the process after changes.
