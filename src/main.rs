@@ -1082,7 +1082,7 @@ fn google_oauth_token_request(
     state: &ApplicationState,
     code: &str,
     code_verifier: &str,
-) -> reqwest::RequestBuilder {
+) -> reqwest::Result<reqwest::Request> {
     state.http_client.post("https://oauth2.googleapis.com/token").form(&[
         ("code", code),
         ("client_id", state.config.google_client_id.as_str()),
@@ -1090,7 +1090,7 @@ fn google_oauth_token_request(
         ("redirect_uri", state.config.google_redirect_uri.as_str()),
         ("grant_type", "authorization_code"),
         ("code_verifier", code_verifier),
-    ])
+    ]).build()
 }
 
 async fn exchange_google_code_for_token(
@@ -1103,27 +1103,24 @@ async fn exchange_google_code_for_token(
         return Err((StatusCode::BAD_REQUEST, "Google OAuth is not configured on the server.".to_string()));
     }
 
-    let exchange_failed = || (
-        StatusCode::BAD_GATEWAY,
-        "Google OAuth token exchange failed. Start authorization again.".to_string(),
-    );
-    let response = google_oauth_token_request(state, code, code_verifier)
-        .send()
-        .await
-        .map_err(|error| {
-            error!("Google OAuth token exchange request failed: {error}");
-            exchange_failed()
-        })?;
+    let exchange_failed = |reason: &'static str| {
+        error!("Google OAuth token exchange failed: {reason}.");
+        (
+            StatusCode::BAD_GATEWAY,
+            "Google OAuth token exchange failed. Start authorization again.".to_string(),
+        )
+    };
+    let request = google_oauth_token_request(state, code, code_verifier)
+        .map_err(|_| exchange_failed("could not build the request"))?;
+    let response = state.http_client.execute(request).await
+        .map_err(|_| exchange_failed("could not send the request"))?;
 
     if !response.status().is_success() {
-        error!("Google OAuth token exchange returned {}", response.status());
-        return Err(exchange_failed());
+        return Err(exchange_failed("the token endpoint returned a non-success status"));
     }
 
-    let oauth_response: OAuthExchangeResponse = response.json().await.map_err(|error| {
-        error!("Google OAuth token response could not be parsed: {error}");
-        exchange_failed()
-    })?;
+    let oauth_response: OAuthExchangeResponse = response.json().await
+        .map_err(|_| exchange_failed("could not parse the response"))?;
 
     let expires_in = oauth_response.expires_in.unwrap_or(3600);
     Ok(OAuthToken {
@@ -1423,11 +1420,14 @@ mod tests {
         assert!(!serde_json::to_string(&config).unwrap().contains(&code_verifier));
         assert!(!headers[header::SET_COOKIE].to_str().unwrap().contains(&code_verifier));
 
-        let request = google_oauth_token_request(&state, "test-code", &code_verifier).build().unwrap();
+        let request = google_oauth_token_request(&state, "test-code", &code_verifier).unwrap();
+        assert!(request.url().query().is_none());
         let mut form_url = request.url().clone();
         let body = request.body().unwrap().as_bytes().unwrap();
         form_url.set_query(Some(std::str::from_utf8(body).unwrap()));
         let form: HashMap<_, _> = form_url.query_pairs().collect();
+        assert_eq!(form["code"], "test-code");
+        assert_eq!(form["client_secret"], state.config.google_client_secret);
         assert_eq!(form["code_verifier"], code_verifier);
         assert_eq!(form["redirect_uri"], redirect_uri);
         assert_eq!(form["grant_type"], "authorization_code");
