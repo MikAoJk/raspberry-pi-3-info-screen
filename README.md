@@ -22,7 +22,7 @@ cargo --version
 4. Use the Web application client created during Personal mode onboarding. 
 5. Register the "Authorized JavaScript origins" to `http://localhost:8080` and for "Authorized redirect URI" set to `http://localhost:8080/oauth/callback`.
 6. Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in the [server environment](#environment-variables), and set `CALENDAR_ID` to your calendar's ID (Google Calendar settings > Integrate calendar). The account you authorize must have read access to that calendar.
-7. Start or restart the app with `DEV_MODE` off. Open the dashboard using the same scheme, hostname, and port as the registered redirect URI, and approve Calendar access when redirected to Google.
+7. Start or restart the app with `DEV_MODE` off. Open http://localhost:8080 and approve Calendar access when redirected to Google.
 
 #### Environment variables
 Configuration is read at startup by `AppConfig::from_env` in `src/main.rs`. Export variables before `cargo run`, or use the systemd `Environment` entries below; restart the process after changes.
