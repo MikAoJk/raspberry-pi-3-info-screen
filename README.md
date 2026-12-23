@@ -21,9 +21,10 @@ For Google Calendar:
 2. Enable the Google Calendar API.
 3. Configure the OAuth consent screen for the Calendar read-only scope (`https://www.googleapis.com/auth/calendar.readonly`) requested by `/api/oauth/google/config`.
 4. Create an OAuth client of type **Web application**. No API key is used by this application.
-5. Add `http://localhost:8080/oauth/callback` as an **authorized redirect URI**, not just `http://localhost:8080` as a JavaScript origin. If you override `GOOGLE_REDIRECT_URI`, register that exact URL instead; it must reach the application from the browser used for authorization.
-6. Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in the [server environment](#environment-variables) , and set `CALENDAR_ID` to your calendar's ID (Google Calendar settings > Integrate calendar). The account you authorize must have read access to that calendar.
+5. Register the exact `GOOGLE_REDIRECT_URI` as an **authorized redirect URI**, not as a JavaScript origin. If the browser runs on the Pi, use `http://localhost:8080` for the dashboard and register `http://localhost:8080/oauth/callback`. Otherwise, serve the dashboard through an HTTPS reverse proxy and set `GOOGLE_REDIRECT_URI` to the full HTTPS `/oauth/callback` URL on that same origin.
+6. Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in the [server environment](#environment-variables), and set `CALENDAR_ID` to your calendar's ID (Google Calendar settings > Integrate calendar). The account you authorize must have read access to that calendar.
 
+Authorization uses the authorization-code flow with S256 PKCE. The server exchanges the code and stores and refreshes the tokens without sending them to the browser. If you deploy on your own domain, verify ownership in Google Search Console for any domains listed under **Google Auth Platform > Branding > Authorized domains**.
 
 #### Environment variables
 Configuration is read at startup by `AppConfig::from_env` in `src/main.rs`. Export variables before `cargo run`, or use the systemd `Environment` entries below; restart the process after changes.
@@ -32,7 +33,7 @@ Configuration is read at startup by `AppConfig::from_env` in `src/main.rs`. Expo
 | --- | --- |
 | `GOOGLE_CLIENT_ID` | Unset; required for Google authorization. |
 | `GOOGLE_CLIENT_SECRET` | Unset; required for Google authorization. Keep it on the server. |
-| `GOOGLE_REDIRECT_URI` | `http://localhost:8080/oauth/callback`; must match the OAuth client's authorized redirect URI. |
+| `GOOGLE_REDIRECT_URI` | `http://localhost:8080/oauth/callback`; must match the OAuth client's authorized redirect URI. HTTP is allowed only on `localhost`, `127.0.0.1`, or `[::1]`. |
 | `CALENDAR_ID` | The hard-coded calendar ID in `src/main.rs`; set this to your own calendar ID. |
 | `GOOGLE_TOKEN_FILE` | `data/google-oauth-token.json` when unset or blank. |
 | `WEATHER_LATITUDE` | `58.14574000943632`; must be a finite number between -90 and 90. |
