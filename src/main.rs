@@ -27,7 +27,7 @@ const DASHBOARD_FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_s
 const DEFAULT_SLIDESHOW_DIRECTORY: &str = "static/slideshow";
 const DEFAULT_GOOGLE_TOKEN_FILE: &str = "data/google-oauth-token.json";
 const GOOGLE_OAUTH_STATE_COOKIE_PREFIX: &str = "google_oauth_state_";
-const GOOGLE_OAUTH_STATE_TTL: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+const GOOGLE_OAUTH_STATE_TTL: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn error::Error>> {
@@ -1514,19 +1514,20 @@ mod tests {
     #[tokio::test]
     async fn google_oauth_config_keeps_overlapping_browser_attempts_independent() {
         let (mut state, server) = google_oauth_test_state().await;
+        let expected_lifetime = std::time::Duration::from_secs(30 * 60);
         let before = Instant::now();
         let (first_headers, Json(first)) = get_google_oauth_config(State(state.clone())).await.unwrap();
         let first_cookie = google_oauth_cookie_pair(&first_headers);
         assert_eq!(first_headers[header::CACHE_CONTROL], "no-store");
         assert_eq!(
             first_headers[header::SET_COOKIE],
-            format!("{first_cookie}; Path=/; HttpOnly; SameSite=Lax; Max-Age=600"),
+            format!("{first_cookie}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}", expected_lifetime.as_secs()),
         );
         assert_eq!(first.state.len(), 64);
         assert!(first.state.bytes().all(|byte| byte.is_ascii_hexdigit()));
         let expires_at = state.oauth_states.lock().await[&first.state].expires_at;
-        assert!(expires_at >= before + std::time::Duration::from_secs(600));
-        assert!(expires_at <= Instant::now() + std::time::Duration::from_secs(600));
+        assert!(expires_at >= before + expected_lifetime);
+        assert!(expires_at <= Instant::now() + expected_lifetime);
 
         let (second_headers, Json(second)) = get_google_oauth_config(State(state.clone())).await.unwrap();
         let second_cookie = google_oauth_cookie_pair(&second_headers);

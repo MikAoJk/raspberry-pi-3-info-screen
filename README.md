@@ -24,7 +24,7 @@ cargo --version
 6. Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in the [server environment](#environment-variables), and set `CALENDAR_ID` to your calendar's ID (Google Calendar settings > Integrate calendar). The account you authorize must have read access to that calendar.
 7. Start or restart the app with `DEV_MODE` off. Open http://localhost:8080 and approve Calendar access when redirected to Google.
 
-If the callback reports a missing or duplicated state cookie, start a fresh authorization from the dashboard instead of reloading the callback. Use the scheme and hostname in `GOOGLE_REDIRECT_URI` (`localhost`, not `127.0.0.1` or the Pi's LAN IP, with the default), keep cookies enabled in the same browser, and complete authorization within 10 minutes.
+If the callback reports a missing or duplicated state cookie, start a fresh authorization from the dashboard instead of reloading the callback. Use the scheme and hostname in `GOOGLE_REDIRECT_URI` (`localhost`, not `127.0.0.1` or the Pi's LAN IP, with the default), keep cookies enabled in the same browser, and complete authorization within 30 minutes.
 
 #### Environment variables
 Configuration is read at startup by `AppConfig::from_env` in `src/main.rs`. Export variables before `cargo run`, or use the systemd `Environment` entries below; restart the process after changes.
