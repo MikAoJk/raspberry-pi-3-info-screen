@@ -1,6 +1,6 @@
 mod log;
 
-use std::{collections::HashMap, error,env, fs, path::{Path as FilePath, PathBuf}, sync::Arc, time::{Instant, SystemTime, UNIX_EPOCH}};
+use std::{collections::{hash_map::Entry, HashMap}, error,env, fs, path::{Path as FilePath, PathBuf}, sync::Arc, time::{Instant, SystemTime, UNIX_EPOCH}};
 use std::fs::File;
 use std::io::BufReader;
 use aws_lc_rs::digest::{SHA256, digest};
@@ -26,7 +26,7 @@ const CALENDAR_CACHE_TTL: u64 = 1 * 120;
 const DASHBOARD_FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 const DEFAULT_SLIDESHOW_DIRECTORY: &str = "static/slideshow";
 const DEFAULT_GOOGLE_TOKEN_FILE: &str = "data/google-oauth-token.json";
-const GOOGLE_OAUTH_STATE_COOKIE: &str = "google_oauth_state";
+const GOOGLE_OAUTH_STATE_COOKIE_PREFIX: &str = "google_oauth_state_";
 const GOOGLE_OAUTH_STATE_TTL: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
 #[tokio::main]
@@ -65,6 +65,8 @@ pub struct ApplicationState {
 
 struct PendingGoogleOAuth {
     code_verifier: String,
+    browser_binding: String,
+    secure_cookie: bool,
     expires_at: Instant,
 }
 
@@ -82,8 +84,11 @@ impl ApplicationState {
         })
     }
 
-    async fn create_google_oauth_state(&self) -> Result<(String, String), (StatusCode, String)> {
-        let mut bytes = [0u8; 64];
+    async fn create_google_oauth_state(
+        &self,
+        secure_cookie: bool,
+    ) -> Result<(String, String, HeaderValue), (StatusCode, String)> {
+        let mut bytes = [0u8; 96];
         getrandom::fill(&mut bytes).map_err(|error| {
             error!("Failed to generate Google OAuth state and verifier: {error}");
             (
@@ -91,41 +96,46 @@ impl ApplicationState {
                 "Unable to start Google authorization. Try again.".to_string(),
             )
         })?;
-        let (state_bytes, verifier_bytes) = bytes.split_at(32);
+        let (state_bytes, bytes) = bytes.split_at(32);
+        let (verifier_bytes, binding_bytes) = bytes.split_at(32);
         let state: String = state_bytes.iter().map(|byte| format!("{byte:02x}")).collect();
         let code_verifier = URL_SAFE_NO_PAD.encode(verifier_bytes);
         let code_challenge = URL_SAFE_NO_PAD.encode(digest(&SHA256, code_verifier.as_bytes()).as_ref());
+        let browser_binding = URL_SAFE_NO_PAD.encode(binding_bytes);
+        let cookie = google_oauth_state_cookie_header(
+            &state, &browser_binding, GOOGLE_OAUTH_STATE_TTL.as_secs(), secure_cookie,
+        );
         let mut states = self.oauth_states.lock().await;
         let now = Instant::now();
         states.retain(|_, attempt| attempt.expires_at > now);
         states.insert(state.clone(), PendingGoogleOAuth {
             code_verifier,
+            browser_binding,
+            secure_cookie,
             expires_at: now + GOOGLE_OAUTH_STATE_TTL,
         });
-        Ok((state, code_challenge))
+        Ok((state, code_challenge, cookie))
     }
 
-    async fn take_google_oauth_verifier(
+    async fn take_google_oauth_attempt(
         &self,
-        returned_state: Option<&str>,
+        returned_state: &str,
         headers: &HeaderMap,
-    ) -> Result<String, (StatusCode, String)> {
-        let invalid_state = || {
-            error!("Google OAuth state is missing, invalid, expired, or already used.");
-            (
-                StatusCode::BAD_REQUEST,
-                "Invalid or expired Google OAuth state. Start authorization again.".to_string(),
-            )
-        };
-        let returned_state = returned_state.filter(|value| !value.is_empty()).ok_or_else(invalid_state)?;
-        if google_oauth_state_cookie(headers) != Some(returned_state) {
-            return Err(invalid_state());
+    ) -> Result<PendingGoogleOAuth, &'static str> {
+        if returned_state.is_empty() {
+            return Err("the callback did not include state");
         }
+        let browser_binding = google_oauth_state_cookie(headers, returned_state)
+            .ok_or("the browser cookie was missing or duplicated")?;
 
         let mut states = self.oauth_states.lock().await;
         let now = Instant::now();
         states.retain(|_, attempt| attempt.expires_at > now);
-        states.remove(returned_state).map(|attempt| attempt.code_verifier).ok_or_else(invalid_state)
+        match states.entry(returned_state.to_owned()) {
+            Entry::Occupied(attempt) if attempt.get().browser_binding == browser_binding => Ok(attempt.remove()),
+            Entry::Occupied(_) => Err("the browser cookie did not match"),
+            Entry::Vacant(_) => Err("the authorization attempt expired, was already used, or was not found"),
+        }
     }
 
     async fn set_oauth_token(&self, token: OAuthToken) -> Result<(), (StatusCode, String)> {
@@ -573,19 +583,29 @@ async fn get_slideshow_image(
 }
 
 
-fn google_oauth_state_cookie(headers: &HeaderMap) -> Option<&str> {
-    let mut state = None;
+fn google_oauth_state_cookie_header(state: &str, value: &str, max_age: u64, secure: bool) -> HeaderValue {
+    let secure = if secure { "; Secure" } else { "" };
+    let mut cookie = HeaderValue::from_str(&format!(
+        "{GOOGLE_OAUTH_STATE_COOKIE_PREFIX}{state}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}{secure}",
+    )).expect("generated Google OAuth state and binding must be valid in a cookie");
+    cookie.set_sensitive(true);
+    cookie
+}
+
+fn google_oauth_state_cookie<'a>(headers: &'a HeaderMap, oauth_state: &str) -> Option<&'a str> {
+    let cookie_name = format!("{GOOGLE_OAUTH_STATE_COOKIE_PREFIX}{oauth_state}");
+    let mut binding = None;
     for header in headers.get_all(header::COOKIE) {
         for cookie in header.to_str().ok()?.split(';') {
             let Some((name, value)) = cookie.trim().split_once('=') else {
                 continue;
             };
-            if name == GOOGLE_OAUTH_STATE_COOKIE && state.replace(value).is_some() {
+            if name == cookie_name && binding.replace(value).is_some() {
                 return None;
             }
         }
     }
-    state
+    binding
 }
 
 async fn get_google_oauth_config(
@@ -635,20 +655,9 @@ async fn get_google_oauth_config(
     let scope = "https://www.googleapis.com/auth/calendar.readonly";
     info!("Providing Google OAuth configuration. redirect_uri={redirect_uri}");
 
-    let (oauth_state, code_challenge) = state.create_google_oauth_state().await?;
-    let secure = if redirect_url.scheme() == "https" { "; Secure" } else { "" };
-    let cookie = format!(
-        "{GOOGLE_OAUTH_STATE_COOKIE}={oauth_state}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}{secure}",
-        GOOGLE_OAUTH_STATE_TTL.as_secs()
-    );
+    let (oauth_state, code_challenge, cookie) = state.create_google_oauth_state(redirect_url.scheme() == "https").await?;
     let mut headers = HeaderMap::new();
-    headers.insert(header::SET_COOKIE, HeaderValue::from_str(&cookie).map_err(|error| {
-        error!("Failed to build Google OAuth state cookie: {error}");
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Unable to start Google authorization. Try again.".to_string(),
-        )
-    })?);
+    headers.insert(header::SET_COOKIE, cookie);
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
 
     let authorization_url = reqwest::Url::parse_with_params(
@@ -680,25 +689,51 @@ async fn google_oauth_callback(
     State(state): State<ApplicationState>,
     headers: HeaderMap,
     Query(query): Query<GoogleOAuthCallbackQuery>,
-) -> Result<Response, (StatusCode, String)> {
-    let code_verifier = state.take_google_oauth_verifier(query.state.as_deref(), &headers).await?;
-    if let Some(error) = query.error {
+) -> Response {
+    let oauth_state = query.state.as_deref().unwrap_or_default();
+    let mut response = match state.take_google_oauth_attempt(oauth_state, &headers).await {
+        Ok(attempt) => {
+            let mut response = complete_google_oauth(&state, &query, &attempt.code_verifier).await
+                .map_or_else(IntoResponse::into_response, |()| Redirect::to("/").into_response());
+            response.headers_mut().insert(
+                header::SET_COOKIE,
+                google_oauth_state_cookie_header(oauth_state, "", 0, attempt.secure_cookie),
+            );
+            response
+        }
+        Err(reason) => {
+            error!("Google OAuth state rejected: {reason}.");
+            (
+                StatusCode::BAD_REQUEST,
+                Html(concat!(
+                    "<!doctype html><meta charset=\"utf-8\"><title>Google Calendar authorization</title>",
+                    "<p>Invalid or expired Google OAuth state.</p>",
+                    "<p><a href=\"/\">Return to the dashboard to start authorization again</a>.</p>",
+                )),
+            ).into_response()
+        }
+    };
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response.headers_mut().insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    response
+}
+
+async fn complete_google_oauth(
+    state: &ApplicationState,
+    query: &GoogleOAuthCallbackQuery,
+    code_verifier: &str,
+) -> Result<(), (StatusCode, String)> {
+    if let Some(error) = &query.error {
         error!("Google OAuth denied: {error}");
         return Err((StatusCode::BAD_REQUEST, format!("Google OAuth denied: {error}")));
     }
 
-    let code = query.code.filter(|code| !code.is_empty()).ok_or_else(|| {
+    let code = query.code.as_deref().filter(|code| !code.is_empty()).ok_or_else(|| {
         error!("Google OAuth callback is missing an authorization code.");
         (StatusCode::BAD_REQUEST, "Missing Google OAuth code.".to_string())
     })?;
-    let token = exchange_google_code_for_token(&state, &code, &code_verifier).await?;
-    state.set_oauth_token(token).await?;
-
-    let response_headers = [
-        (header::CACHE_CONTROL, "no-store"),
-        (header::REFERRER_POLICY, "no-referrer"),
-    ];
-    Ok((response_headers, Redirect::to("/")).into_response())
+    let token = exchange_google_code_for_token(state, code, code_verifier).await?;
+    state.set_oauth_token(token).await
 }
 
 async fn get_dashboard(State(state): State<ApplicationState>) -> Result<Json<DashboardResponse>, (StatusCode, String)> {
@@ -1393,11 +1428,15 @@ mod tests {
         (state, server)
     }
 
-    fn google_oauth_cookie_headers(state: &str) -> HeaderMap {
+    fn google_oauth_cookie_pair(headers: &HeaderMap) -> &str {
+        headers[header::SET_COOKIE].to_str().unwrap().split_once(';').unwrap().0
+    }
+
+    fn google_oauth_cookie_headers(cookie: &str) -> HeaderMap {
         let mut headers = HeaderMap::new();
         headers.insert(
             header::COOKIE,
-            HeaderValue::from_str(&format!("other=value; {GOOGLE_OAUTH_STATE_COOKIE}={state}")).unwrap(),
+            HeaderValue::from_str(&format!("other=value; {cookie}")).unwrap(),
         );
         headers
     }
@@ -1413,9 +1452,9 @@ mod tests {
         assert_eq!(url.origin().ascii_serialization(), "https://accounts.google.com");
         assert_eq!(url.path(), "/o/oauth2/v2/auth");
 
-        let code_verifier = state.take_google_oauth_verifier(
-            Some(&config.state), &google_oauth_cookie_headers(&config.state),
-        ).await.unwrap();
+        let code_verifier = state.take_google_oauth_attempt(
+            &config.state, &google_oauth_cookie_headers(google_oauth_cookie_pair(&headers)),
+        ).await.unwrap().code_verifier;
         assert_eq!(URL_SAFE_NO_PAD.decode(&code_verifier).unwrap().len(), 32);
         assert!(!serde_json::to_string(&config).unwrap().contains(&code_verifier));
         assert!(!headers[header::SET_COOKIE].to_str().unwrap().contains(&code_verifier));
@@ -1473,14 +1512,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn google_oauth_config_issues_distinct_browser_bound_states() {
+    async fn google_oauth_config_keeps_overlapping_browser_attempts_independent() {
         let (mut state, server) = google_oauth_test_state().await;
         let before = Instant::now();
-        let (headers, Json(first)) = get_google_oauth_config(State(state.clone())).await.unwrap();
-        assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+        let (first_headers, Json(first)) = get_google_oauth_config(State(state.clone())).await.unwrap();
+        let first_cookie = google_oauth_cookie_pair(&first_headers);
+        assert_eq!(first_headers[header::CACHE_CONTROL], "no-store");
         assert_eq!(
-            headers[header::SET_COOKIE],
-            format!("google_oauth_state={}; Path=/; HttpOnly; SameSite=Lax; Max-Age=600", first.state),
+            first_headers[header::SET_COOKIE],
+            format!("{first_cookie}; Path=/; HttpOnly; SameSite=Lax; Max-Age=600"),
         );
         assert_eq!(first.state.len(), 64);
         assert!(first.state.bytes().all(|byte| byte.is_ascii_hexdigit()));
@@ -1488,58 +1528,56 @@ mod tests {
         assert!(expires_at >= before + std::time::Duration::from_secs(600));
         assert!(expires_at <= Instant::now() + std::time::Duration::from_secs(600));
 
-        Arc::make_mut(&mut state.config).google_redirect_uri = "https://example.com/oauth/callback".to_string();
-        let (headers, Json(second)) = get_google_oauth_config(State(state.clone())).await.unwrap();
-        assert!(headers[header::SET_COOKIE].to_str().unwrap().ends_with("; Secure"));
+        let (second_headers, Json(second)) = get_google_oauth_config(State(state.clone())).await.unwrap();
+        let second_cookie = google_oauth_cookie_pair(&second_headers);
+        let (first_name, first_binding) = first_cookie.split_once('=').unwrap();
+        let (second_name, second_binding) = second_cookie.split_once('=').unwrap();
         assert_ne!(first.state, second.state);
+        assert_ne!(first_name, second_name);
+        assert!(!serde_json::to_string(&first).unwrap().contains(first_binding));
 
-        let wrong_browser = google_oauth_cookie_headers(&second.state);
-        let (status, _) = state.take_google_oauth_verifier(Some(&first.state), &wrong_browser).await.unwrap_err();
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-        let first_verifier = state.take_google_oauth_verifier(
-            Some(&first.state), &google_oauth_cookie_headers(&first.state),
-        ).await.unwrap();
-        let second_verifier = state.take_google_oauth_verifier(
-            Some(&second.state), &google_oauth_cookie_headers(&second.state),
-        ).await.unwrap();
-        assert_ne!(first_verifier, second_verifier);
+        for cookie in [second_cookie, &format!("{first_name}={second_binding}")] {
+            let wrong_browser = google_oauth_cookie_headers(cookie);
+            assert!(state.take_google_oauth_attempt(&first.state, &wrong_browser).await.is_err());
+        }
+
+        let browser = google_oauth_cookie_headers(&format!("{first_cookie}; {second_cookie}"));
+        let first_attempt = state.take_google_oauth_attempt(&first.state, &browser).await.unwrap();
+        let second_attempt = state.take_google_oauth_attempt(&second.state, &browser).await.unwrap();
+        assert_ne!(first_attempt.code_verifier, second_attempt.code_verifier);
+
+        Arc::make_mut(&mut state.config).google_redirect_uri = "https://example.com/oauth/callback".to_string();
+        let (headers, _) = get_google_oauth_config(State(state.clone())).await.unwrap();
+        assert!(headers[header::SET_COOKIE].to_str().unwrap().ends_with("; Secure"));
         server.abort();
     }
 
     #[tokio::test]
     async fn google_oauth_state_rejects_missing_unknown_expired_and_replayed_values() {
         let (state, server) = google_oauth_test_state().await;
-        let (_, Json(config)) = get_google_oauth_config(State(state.clone())).await.unwrap();
-        let cookie = google_oauth_cookie_headers(&config.state);
-        for returned_state in [None, Some(""), Some("incorrect-state")] {
-            let (status, _) = state.take_google_oauth_verifier(returned_state, &cookie).await.unwrap_err();
-            assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (headers, Json(config)) = get_google_oauth_config(State(state.clone())).await.unwrap();
+        let cookie_pair = google_oauth_cookie_pair(&headers);
+        let cookie = google_oauth_cookie_headers(cookie_pair);
+        for returned_state in ["", "incorrect-state"] {
+            assert!(state.take_google_oauth_attempt(returned_state, &cookie).await.is_err());
             assert!(state.oauth_states.lock().await.contains_key(&config.state));
         }
         let mut duplicate_cookie = cookie.clone();
-        duplicate_cookie.append(
-            header::COOKIE,
-            HeaderValue::from_str(&format!("{GOOGLE_OAUTH_STATE_COOKIE}={}", config.state)).unwrap(),
-        );
+        duplicate_cookie.append(header::COOKIE, HeaderValue::from_str(cookie_pair).unwrap());
         for headers in [HeaderMap::new(), duplicate_cookie] {
-            let (status, _) = state.take_google_oauth_verifier(Some(&config.state), &headers).await.unwrap_err();
-            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert!(state.take_google_oauth_attempt(&config.state, &headers).await.is_err());
         }
-        let (status, _) = state.take_google_oauth_verifier(
-            Some("unknown-state"), &google_oauth_cookie_headers("unknown-state"),
-        ).await.unwrap_err();
-        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let unknown_cookie = google_oauth_cookie_headers(&format!("{GOOGLE_OAUTH_STATE_COOKIE_PREFIX}unknown-state=unknown-binding"));
+        assert!(state.take_google_oauth_attempt("unknown-state", &unknown_cookie).await.is_err());
 
         state.oauth_states.lock().await.get_mut(&config.state).unwrap().expires_at = Instant::now();
-        let (status, _) = state.take_google_oauth_verifier(Some(&config.state), &cookie).await.unwrap_err();
-        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(state.take_google_oauth_attempt(&config.state, &cookie).await.is_err());
         assert!(!state.oauth_states.lock().await.contains_key(&config.state));
 
-        let (_, Json(config)) = get_google_oauth_config(State(state.clone())).await.unwrap();
-        let cookie = google_oauth_cookie_headers(&config.state);
-        state.take_google_oauth_verifier(Some(&config.state), &cookie).await.unwrap();
-        let (status, _) = state.take_google_oauth_verifier(Some(&config.state), &cookie).await.unwrap_err();
-        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (headers, Json(config)) = get_google_oauth_config(State(state.clone())).await.unwrap();
+        let cookie = google_oauth_cookie_headers(google_oauth_cookie_pair(&headers));
+        state.take_google_oauth_attempt(&config.state, &cookie).await.unwrap();
+        assert!(state.take_google_oauth_attempt(&config.state, &cookie).await.is_err());
         server.abort();
     }
 
@@ -1547,8 +1585,9 @@ mod tests {
     async fn google_oauth_callback_consumes_valid_state_before_processing_codes() {
         let (state, server) = google_oauth_test_state().await;
         let previous_token = serde_json::to_value(&*state.oauth_tokens.lock().await).unwrap();
-        let (_, Json(config)) = get_google_oauth_config(State(state.clone())).await.unwrap();
-        let cookie = google_oauth_cookie_headers(&config.state);
+        let (headers, Json(config)) = get_google_oauth_config(State(state.clone())).await.unwrap();
+        let cookie_pair = google_oauth_cookie_pair(&headers);
+        let cookie = google_oauth_cookie_headers(cookie_pair);
 
         for (returned_state, headers) in [
             (None, cookie.clone()),
@@ -1557,7 +1596,7 @@ mod tests {
             (Some(config.state.as_str()), HeaderMap::new()),
         ] {
             for error in [None, Some("access_denied".to_string())] {
-                let (status, message) = google_oauth_callback(
+                let response = google_oauth_callback(
                     State(state.clone()),
                     headers.clone(),
                     Query(GoogleOAuthCallbackQuery {
@@ -1565,13 +1604,19 @@ mod tests {
                         error,
                         state: returned_state.map(str::to_string),
                     }),
-                ).await.unwrap_err();
-                assert_eq!(status, StatusCode::BAD_REQUEST);
-                assert!(message.contains("Google OAuth state"));
+                ).await;
+                assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+                assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+                assert_eq!(response.headers()[header::REFERRER_POLICY], "no-referrer");
+                assert!(!response.headers().contains_key(header::SET_COOKIE));
+                let body = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
+                let message = std::str::from_utf8(&body).unwrap();
+                assert!(message.contains("Invalid or expired Google OAuth state"));
+                assert!(message.contains("href=\"/\""));
             }
         }
 
-        let (status, message) = google_oauth_callback(
+        let response = google_oauth_callback(
             State(state.clone()),
             cookie.clone(),
             Query(GoogleOAuthCallbackQuery {
@@ -1579,10 +1624,16 @@ mod tests {
                 error: Some("access_denied".to_string()),
                 state: Some(config.state.clone()),
             }),
-        ).await.unwrap_err();
-        assert_eq!(status, StatusCode::BAD_REQUEST);
+        ).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let cookie_name = cookie_pair.split_once('=').unwrap().0;
+        assert_eq!(
+            response.headers()[header::SET_COOKIE],
+            format!("{cookie_name}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"),
+        );
+        let message = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
         assert_eq!(message, "Google OAuth denied: access_denied");
-        let (status, message) = google_oauth_callback(
+        let response = google_oauth_callback(
             State(state.clone()),
             cookie,
             Query(GoogleOAuthCallbackQuery {
@@ -1590,22 +1641,24 @@ mod tests {
                 error: None,
                 state: Some(config.state),
             }),
-        ).await.unwrap_err();
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert!(message.contains("Google OAuth state"));
+        ).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
+        assert!(std::str::from_utf8(&body).unwrap().contains("Google OAuth state"));
 
-        let (_, Json(config)) = get_google_oauth_config(State(state.clone())).await.unwrap();
-        let (status, message) = google_oauth_callback(
+        let (headers, Json(config)) = get_google_oauth_config(State(state.clone())).await.unwrap();
+        let response = google_oauth_callback(
             State(state.clone()),
-            google_oauth_cookie_headers(&config.state),
+            google_oauth_cookie_headers(google_oauth_cookie_pair(&headers)),
             Query(GoogleOAuthCallbackQuery {
                 code: Some("test-code".to_string()),
                 error: None,
                 state: Some(config.state.clone()),
             }),
-        ).await.unwrap_err();
-        assert_eq!(status, StatusCode::BAD_GATEWAY);
-        assert!(message.contains("token exchange"));
+        ).await;
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+        let body = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
+        assert!(std::str::from_utf8(&body).unwrap().contains("token exchange"));
         assert!(!state.oauth_states.lock().await.contains_key(&config.state));
         assert_eq!(serde_json::to_value(&*state.oauth_tokens.lock().await).unwrap(), previous_token);
         server.abort();
