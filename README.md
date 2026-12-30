@@ -24,6 +24,8 @@ cargo --version
 6. Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in the [server environment](#environment-variables), and set `CALENDAR_ID` to your calendar's ID (Google Calendar settings > Integrate calendar). The account you authorize must have read access to that calendar.
 7. Start or restart the app with `DEV_MODE` off. Open http://localhost:8080 and approve Calendar access when redirected to Google.
 
+Start authorization from the same hostname as `GOOGLE_REDIRECT_URI` (and over HTTPS if the redirect URI uses HTTPS). For the default redirect URI, open `http://localhost:8080` in a browser on the Raspberry Pi, not via its LAN address. If an attempt expires after 10 minutes or the service restarts during sign-in, follow the callback page's link back to the dashboard and authorize again in the same browser.
+
 #### Environment variables
 Configuration is read at startup by `AppConfig::from_env` in `src/main.rs`. Export variables before `cargo run`, or use the systemd `Environment` entries below; restart the process after changes.
 
