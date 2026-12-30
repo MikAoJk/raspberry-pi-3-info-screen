@@ -27,7 +27,7 @@ const DASHBOARD_FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_s
 const DEFAULT_SLIDESHOW_DIRECTORY: &str = "static/slideshow";
 const DEFAULT_GOOGLE_TOKEN_FILE: &str = "data/google-oauth-token.json";
 const GOOGLE_OAUTH_STATE_COOKIE_PREFIX: &str = "google_oauth_state_";
-const GOOGLE_OAUTH_STATE_TTL: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+const GOOGLE_OAUTH_STATE_TTL: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn error::Error>> {
@@ -125,14 +125,13 @@ impl ApplicationState {
         if returned_state.is_empty() {
             return Err("the callback did not include state");
         }
-        let browser_binding = google_oauth_state_cookie(headers, returned_state)
-            .ok_or("the browser cookie was missing or duplicated")?;
+        let browser_binding = google_oauth_state_cookie(headers, returned_state)?;
 
         let mut states = self.oauth_states.lock().await;
         let now = Instant::now();
         states.retain(|_, attempt| attempt.expires_at > now);
         match states.entry(returned_state.to_owned()) {
-            Entry::Occupied(attempt) if attempt.get().browser_binding == browser_binding => Ok(attempt.remove()),
+            Entry::Occupied(attempt) if attempt.get().browser_binding.as_bytes() == browser_binding => Ok(attempt.remove()),
             Entry::Occupied(_) => Err("the browser cookie did not match"),
             Entry::Vacant(_) => Err("the authorization attempt expired, was already used, or was not found"),
         }
@@ -592,20 +591,21 @@ fn google_oauth_state_cookie_header(state: &str, value: &str, max_age: u64, secu
     cookie
 }
 
-fn google_oauth_state_cookie<'a>(headers: &'a HeaderMap, oauth_state: &str) -> Option<&'a str> {
+fn google_oauth_state_cookie<'a>(headers: &'a HeaderMap, oauth_state: &str) -> Result<&'a [u8], &'static str> {
     let cookie_name = format!("{GOOGLE_OAUTH_STATE_COOKIE_PREFIX}{oauth_state}");
     let mut binding = None;
     for header in headers.get_all(header::COOKIE) {
-        for cookie in header.to_str().ok()?.split(';') {
-            let Some((name, value)) = cookie.trim().split_once('=') else {
+        for cookie in header.as_bytes().split(|&byte| byte == b';') {
+            let mut pair = cookie.trim_ascii().splitn(2, |&byte| byte == b'=');
+            let (Some(name), Some(value)) = (pair.next(), pair.next()) else {
                 continue;
             };
-            if name == cookie_name && binding.replace(value).is_some() {
-                return None;
+            if name == cookie_name.as_bytes() && binding.replace(value).is_some() {
+                return Err("the browser cookie was duplicated");
             }
         }
     }
-    binding
+    binding.ok_or("the browser cookie was missing")
 }
 
 async fn get_google_oauth_config(
@@ -1514,19 +1514,20 @@ mod tests {
     #[tokio::test]
     async fn google_oauth_config_keeps_overlapping_browser_attempts_independent() {
         let (mut state, server) = google_oauth_test_state().await;
+        let expected_lifetime = std::time::Duration::from_secs(30 * 60);
         let before = Instant::now();
         let (first_headers, Json(first)) = get_google_oauth_config(State(state.clone())).await.unwrap();
         let first_cookie = google_oauth_cookie_pair(&first_headers);
         assert_eq!(first_headers[header::CACHE_CONTROL], "no-store");
         assert_eq!(
             first_headers[header::SET_COOKIE],
-            format!("{first_cookie}; Path=/; HttpOnly; SameSite=Lax; Max-Age=600"),
+            format!("{first_cookie}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}", expected_lifetime.as_secs()),
         );
         assert_eq!(first.state.len(), 64);
         assert!(first.state.bytes().all(|byte| byte.is_ascii_hexdigit()));
         let expires_at = state.oauth_states.lock().await[&first.state].expires_at;
-        assert!(expires_at >= before + std::time::Duration::from_secs(600));
-        assert!(expires_at <= Instant::now() + std::time::Duration::from_secs(600));
+        assert!(expires_at >= before + expected_lifetime);
+        assert!(expires_at <= Instant::now() + expected_lifetime);
 
         let (second_headers, Json(second)) = get_google_oauth_config(State(state.clone())).await.unwrap();
         let second_cookie = google_oauth_cookie_pair(&second_headers);
@@ -1553,6 +1554,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn google_oauth_state_ignores_unrelated_non_ascii_cookies() {
+        let (state, server) = google_oauth_test_state().await;
+        let (headers, Json(config)) = get_google_oauth_config(State(state.clone())).await.unwrap();
+        let cookie_pair = google_oauth_cookie_pair(&headers);
+        let mut browser = HeaderMap::new();
+        browser.append(
+            header::COOKIE,
+            HeaderValue::from_bytes(format!("label=caf\u{e9}; {cookie_pair}").as_bytes()).unwrap(),
+        );
+        browser.append(header::COOKIE, HeaderValue::from_bytes(b"name=caf\xc3\xa9").unwrap());
+
+        state.take_google_oauth_attempt(&config.state, &browser).await.unwrap();
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn google_oauth_state_rejects_missing_unknown_expired_and_replayed_values() {
         let (state, server) = google_oauth_test_state().await;
         let (headers, Json(config)) = get_google_oauth_config(State(state.clone())).await.unwrap();
@@ -1563,9 +1580,15 @@ mod tests {
             assert!(state.oauth_states.lock().await.contains_key(&config.state));
         }
         let mut duplicate_cookie = cookie.clone();
-        duplicate_cookie.append(header::COOKIE, HeaderValue::from_str(cookie_pair).unwrap());
-        for headers in [HeaderMap::new(), duplicate_cookie] {
-            assert!(state.take_google_oauth_attempt(&config.state, &headers).await.is_err());
+        duplicate_cookie.append(
+            header::COOKIE,
+            HeaderValue::from_bytes(format!("label=caf\u{e9}; {cookie_pair}").as_bytes()).unwrap(),
+        );
+        for (headers, reason) in [
+            (HeaderMap::new(), "the browser cookie was missing"),
+            (duplicate_cookie, "the browser cookie was duplicated"),
+        ] {
+            assert_eq!(state.take_google_oauth_attempt(&config.state, &headers).await.err(), Some(reason));
         }
         let unknown_cookie = google_oauth_cookie_headers(&format!("{GOOGLE_OAUTH_STATE_COOKIE_PREFIX}unknown-state=unknown-binding"));
         assert!(state.take_google_oauth_attempt("unknown-state", &unknown_cookie).await.is_err());
