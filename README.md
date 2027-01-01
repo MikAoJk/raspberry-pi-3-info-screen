@@ -141,9 +141,16 @@ Verify the Service Status
 sudo systemctl status rust_app.service
 ```
 
-check logs
-```bash script
+Follow the service logs with timestamps and process details supplied by `journalctl`:
+```bash
 journalctl -u rust_app.service -f
+```
+
+Add `-o cat` to show just the messages. The app writes plain text with aligned log levels:
+```text
+INFO  | listening on 0.0.0.0:8080
+INFO  | Received GET /api/dashboard request
+ERROR | Google OAuth callback is missing an authorization code.
 ```
 
 # Launch in kiosk mode on the Raspberry Pi 3

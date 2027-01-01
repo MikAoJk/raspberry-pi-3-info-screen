@@ -11,7 +11,7 @@ aws-lc-rs = { version = "1.18.1", default-features = false }
 base64 = "0.23.1"
 tokio = { version = "1.54.2", features = ["full"] }
 log = "0.4.35"
-log4rs = { version = "1.4.0", default-features = false, features = ["console_appender", "json_encoder"] }
+log4rs = { version = "1.4.0", default-features = false, features = ["console_appender", "pattern_encoder"] }
 reqwest = { version = "0.13.5", features = ["form", "json", "query"] }
 chrono = { version = "0.4.46", features = ["serde"] }
 chrono-tz = "0.10.4"
