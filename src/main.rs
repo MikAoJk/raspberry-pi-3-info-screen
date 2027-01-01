@@ -724,7 +724,7 @@ async fn complete_google_oauth(
     code_verifier: &str,
 ) -> Result<(), (StatusCode, String)> {
     if let Some(error) = &query.error {
-        error!("Google OAuth denied: {error}");
+        error!("Google OAuth denied: {}", log::single_line(error));
         return Err((StatusCode::BAD_REQUEST, format!("Google OAuth denied: {error}")));
     }
 
@@ -771,7 +771,7 @@ async fn fetch_dashboard_section<T>(
         Ok(Ok(payload)) => (Some(payload), DashboardDataStatus::Fresh),
         Ok(Err(reason)) => {
             let status = if cached.is_some() { DashboardDataStatus::Stale } else { DashboardDataStatus::Unavailable };
-            error!("{section} fetch failed: {reason}; dashboard data is {status:?}.");
+            error!("{section} fetch failed: {}; dashboard data is {status:?}.", log::single_line(&reason));
             (cached, status)
         }
         Err(error) => {
@@ -842,7 +842,7 @@ async fn fetch_calendar_aggregation(state: &ApplicationState) -> Result<Calendar
         let refreshed = match refresh_google_access_token(state, refresh_token).await {
             Ok(token) => token,
             Err(RefreshTokenError::ReauthorizationRequired(reason)) => {
-                error!("Google OAuth refresh token was rejected: {reason}. Requiring fresh authorization.");
+                error!("Google OAuth refresh token was rejected: {}. Requiring fresh authorization.", log::single_line(&reason));
                 state.clear_oauth_token(&tokens).await;
                 return Ok(calendar_authorization_required("Google Calendar authorization expired. Please authorize again."));
             }
