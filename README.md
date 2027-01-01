@@ -143,7 +143,7 @@ sudo systemctl status rust_app.service
 
 check logs
 ```bash script
-journalctl -u rust_app.service -f
+journalctl -u rust_app.service -f -o cat
 ```
 
 # Launch in kiosk mode on the Raspberry Pi 3
